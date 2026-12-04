@@ -1,7 +1,7 @@
 {
   "name": "trajectory-lens",
   "displayName": "Trajectory Lens",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "AI-assisted Antigravity plugin re-implemented based on DSH official model trajectory visualization features: turn/step ledger, parallel execution DAG, subagent span waterfall, token & prompt-cache analytics, session compare, plain-language guide, and standalone HTML/Markdown export (Official Safe Mode, zero proxy).",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

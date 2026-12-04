@@ -27,6 +27,19 @@ Use this skill when the user wants to inspect, debug, analyze, compare, or expor
    - Call `trajectory_export` with `format: "html"` (standalone interactive replay page) or `format: "markdown"` (audit report).
    - Always include the returned clickable `[filename](file:///...)` link in your reply.
 
+5. **Antigravity Compatibility Audit (`trajectory_compat_check`)**:
+   - Call `trajectory_compat_check` when the user asks to check or adapt Trajectory Lens after an Antigravity version upgrade.
+
+## Antigravity 版本升级自适配流程
+
+当 Antigravity 客户端升级或出现新版本提示（如 UI 顶栏出现 `待适配` 徽章）时，按以下步骤自适配：
+1. 先调用 `trajectory_compat_check` 工具，扫描当前 `ANTIGRAVITY_LS_VERSION`、内置技能文档中的宿主限制（`maxInFlight`、payload 上限等）、新增未归类工具名、未知 step 类型或新增 JSON 字段。
+2. 如发现新增工具或字段，更新源码中的工具分类表与摘要逻辑；若仅需同步版本基线与重新构建部署，在插件源码根目录执行：
+   ```bash
+   npm run adapt
+   ```
+   该命令会自动完成 `build:ui` -> `test` -> `install:global`（含 `RefreshMcpServers`）-> `pack:release` -> 写入 `compat-state.json` 基线。
+
 ## Output & Honesty Rules
 
 - Operate strictly in **Official Safe Mode** (local transcripts + passive lifecycle hooks, no proxy).

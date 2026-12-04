@@ -4,9 +4,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { compareSessions } from "../server/compare.mjs";
+import { runCompatibilityAudit } from "../server/compat.mjs";
 import { exportTrajectoryToFile } from "../server/exporter.mjs";
 import {
   buildForkHandoff,
+  categorizeTool,
   getStepDetail,
   parseTrajectory,
   searchTrajectory,
@@ -376,6 +378,97 @@ test("parser handles deduplication, parallel fan-out DAG, hooks, subagent tree, 
     });
     assert.ok(fs.existsSync(expMd.filePath));
     assert.ok(fs.readFileSync(expMd.filePath, "utf8").includes("Trajectory Lens Audit Report"));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("hub-2.38.0 tools, CLEARED status, and compatibility audit", async () => {
+  assert.equal(categorizeTool("update_focus"), "agent");
+  assert.equal(categorizeTool("update_steps"), "agent");
+  assert.equal(categorizeTool("run_workflow"), "agent");
+
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "traj-compat-test-"));
+  const brainRoot = path.join(tmpRoot, "brain");
+  const pluginData = path.join(tmpRoot, "plugin_data", "trajectory-lens");
+  const convId = "33333333-3333-4333-8333-333333333333";
+  const logsDir = path.join(brainRoot, convId, ".system_generated", "logs");
+  fs.mkdirSync(logsDir, { recursive: true });
+  fs.mkdirSync(pluginData, { recursive: true });
+
+  const rows = [
+    {
+      step_index: 0,
+      type: "USER_INPUT",
+      source: "USER_EXPLICIT",
+      status: "DONE",
+      created_at: "2026-12-04T07:00:00Z",
+      content: "Test hub-2.38.0 compatibility",
+    },
+    {
+      step_index: 1,
+      type: "PLANNER_RESPONSE",
+      source: "MODEL",
+      status: "DONE",
+      created_at: "2026-12-04T07:00:01Z",
+      model: "gemini-4-neon-high",
+      input_tokens: 2000,
+      cache_read_tokens: 0,
+      output_tokens: 150,
+      tool_calls: [
+        { name: "update_focus", args: { focus: "Testing workflow tools" } },
+        { name: "update_steps", args: { steps: [{ title: "S1", status: "done" }, { title: "S2", status: "in_progress" }] } },
+        { name: "run_workflow", args: { Description: "Parallel check", ScriptPath: "C:\\repo\\wf.py" } },
+      ],
+    },
+    {
+      step_index: 2,
+      type: "GENERIC",
+      source: "MODEL",
+      status: "CLEARED",
+      created_at: "2026-12-04T07:00:02Z",
+      content: "",
+    },
+    {
+      step_index: 3,
+      type: "GENERIC",
+      source: "MODEL",
+      status: "DONE",
+      created_at: "2026-12-04T07:00:02Z",
+      content: "Updated steps",
+    },
+    {
+      step_index: 4,
+      type: "GENERIC",
+      source: "MODEL",
+      status: "DONE",
+      created_at: "2026-12-04T07:00:03Z",
+      content: "Workflow completed",
+    },
+  ];
+
+  fs.writeFileSync(path.join(logsDir, "transcript.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+  fs.writeFileSync(path.join(logsDir, "transcript_full.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
+
+  const brainRoots = discoverBrainRoots(pluginData, [{ surface: "test", path: brainRoot }]);
+  try {
+    const traj = parseTrajectory(convId, { brainRoots, pluginDataDir: pluginData });
+    assert.equal(traj.meta.errorCount, 0);
+    const tc = traj.turns[0].invocations[0].toolCalls;
+    assert.equal(tc[0].category, "agent");
+    assert.equal(tc[0].argsSummary, "Testing workflow tools");
+    assert.equal(tc[0].status, "CLEARED");
+    assert.equal(tc[1].argsSummary, "2 steps (1 done, 1 active)");
+    assert.equal(tc[2].argsSummary, "Parallel check");
+
+    const audit = await runCompatibilityAudit({
+      pluginDataDir: pluginData,
+      brainRoots,
+      sampleLimit: 5,
+      liveApiAvailable: false,
+    });
+    assert.deepEqual(audit.unclassifiedTools, []);
+    assert.deepEqual(audit.unknownStepTypes, []);
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }

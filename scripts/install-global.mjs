@@ -13,6 +13,9 @@ const RUNTIME_FILES = [
   "hooks.json",
   "package.json",
   "README.md",
+  "README.en.md",
+  "LICENSE",
+  "agy-market.json",
 ];
 
 const SYNC_DIRS = [

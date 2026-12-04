@@ -60,11 +60,11 @@ export function toFileUri(filePath: string): string | null {
 }
 
 /**
- * Concurrency-limited queue ensuring we never exceed 3 in-flight callServerTool requests
- * (Antigravity enforces a max of 4 in-flight requests per MCP App).
+ * Concurrency-limited queue ensuring we keep comfortable headroom below
+ * Antigravity's 24 in-flight callServerTool requests cap.
  */
 export class ToolCallQueue {
-  private maxInFlight = 3;
+  private maxInFlight = 8;
   private active = 0;
   private waiting: Array<() => void> = [];
 

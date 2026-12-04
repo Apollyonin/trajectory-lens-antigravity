@@ -102,6 +102,7 @@ test("telemetry-hook writes passive event ledger and mcp-server passes full JSON
   const pluginData = path.join(tmp, "plugin_data", "trajectory-lens");
   const conv1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
   const conv2 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  const convHuge = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
 
   const writeSession = (cid, title, model) => {
     const logs = path.join(brainRoot, cid, ".system_generated", "logs");
@@ -144,6 +145,50 @@ test("telemetry-hook writes passive event ledger and mcp-server passes full JSON
 
   writeSession(conv1, "Session One Smoke", "gemini-4-neon-xhigh");
   writeSession(conv2, "Session Two Smoke", "gemini-4-flash");
+
+  // Create an oversized session (~450 planner+tool cycles) to test deferredLoad & Pass 4 budget cap
+  {
+    const logs = path.join(brainRoot, convHuge, ".system_generated", "logs");
+    fs.mkdirSync(logs, { recursive: true });
+    const bigRows = [
+      {
+        step_index: 0,
+        type: "USER_INPUT",
+        source: "USER_EXPLICIT",
+        status: "DONE",
+        created_at: "2026-12-04T01:00:00Z",
+        content: "Oversized session smoke test",
+      },
+    ];
+    let idx = 1;
+    for (let k = 0; k < 420; k++) {
+      bigRows.push({
+        step_index: idx++,
+        type: "PLANNER_RESPONSE",
+        source: "MODEL",
+        status: "DONE",
+        created_at: "2026-12-04T01:00:01Z",
+        model: "gemini-4-neon-high",
+        input_tokens: 1000 + k,
+        cache_read_tokens: 5000,
+        output_tokens: 120,
+        thinking: `Reasoning step ${k}: ${"x".repeat(200)}`,
+        content: `Reply ${k}: ${"y".repeat(200)}`,
+        tool_calls: [{ name: "read_file", args: { Path: `C:\\repo\\file_${k}.ts` } }],
+      });
+      bigRows.push({
+        step_index: idx++,
+        type: "GENERIC",
+        source: "MODEL",
+        status: "DONE",
+        created_at: "2026-12-04T01:00:02Z",
+        content: `Created At: 2026-12-04T01:00:01Z\nCompleted At: 2026-12-04T01:00:02Z\n${"z".repeat(220)}`,
+      });
+    }
+    const text = bigRows.map((r) => JSON.stringify(r)).join("\n") + "\n";
+    fs.writeFileSync(path.join(logs, "transcript.jsonl"), text);
+    fs.writeFileSync(path.join(logs, "transcript_full.jsonl"), text);
+  }
 
   const env = {
     TRAJ_PLUGIN_DATA: pluginData,
@@ -225,10 +270,11 @@ test("telemetry-hook writes passive event ledger and mcp-server passes full JSON
       name: "app_list_sessions",
       arguments: { surface: "custom" },
     });
-    assert.equal(listCall.structuredContent.sessions.length, 2);
+    assert.equal(listCall.structuredContent.sessions.length, 3);
     const listedIds = new Set(listCall.structuredContent.sessions.map((s) => s.conversationId));
     assert.ok(listedIds.has(conv1));
     assert.ok(listedIds.has(conv2));
+    assert.ok(listedIds.has(convHuge));
 
     const detailCall = await client.request("tools/call", {
       name: "app_get_step_detail",
@@ -273,6 +319,35 @@ test("telemetry-hook writes passive event ledger and mcp-server passes full JSON
       arguments: { conversationId: conv1 },
     });
     assert.ok(typeof pollCall.structuredContent.revision === "string");
+
+    const compatModelCall = await client.request("tools/call", {
+      name: "trajectory_compat_check",
+      arguments: { sampleLimit: 5 },
+    });
+    assert.ok(compatModelCall.content[0].text.includes("Compatibility Audit"));
+
+    const compatAppCall = await client.request("tools/call", {
+      name: "app_compat_check",
+      arguments: { sampleLimit: 5 },
+    });
+    assert.ok(typeof compatAppCall.structuredContent.status === "string");
+
+    // Verify oversized session triggers deferredLoad in open_trajectory_lens (<650 KiB)
+    // and stays < 1 MiB in app_load_trajectory
+    const openHuge = await client.request("tools/call", {
+      name: "open_trajectory_lens",
+      arguments: { conversationId: convHuge },
+    });
+    assert.equal(openHuge.structuredContent.deferredLoad, true);
+    assert.equal(openHuge.structuredContent.trajectory, null);
+    assert.ok(Buffer.byteLength(JSON.stringify(openHuge), "utf8") < 650 * 1024);
+
+    const loadHuge = await client.request("tools/call", {
+      name: "app_load_trajectory",
+      arguments: { conversationId: convHuge },
+    });
+    assert.ok(loadHuge.structuredContent.trajectory?.meta?.stepCount > 800);
+    assert.ok(Buffer.byteLength(JSON.stringify(loadHuge), "utf8") < 1024 * 1024);
   } finally {
     client.close();
     fs.rmSync(tmp, { recursive: true, force: true });

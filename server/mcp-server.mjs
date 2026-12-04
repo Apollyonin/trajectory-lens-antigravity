@@ -13,6 +13,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import {
   discoverBrainRoots,
+  enrichSessionsWithLiveApi,
   getPluginDataDir,
   getPluginRoot,
   listAllSessions,
@@ -21,6 +22,8 @@ import {
   resolveSessionPaths,
   toFileUri,
 } from "./paths.mjs";
+import { getLiveConversation, listLiveConversations } from "./conversation-api.mjs";
+import { readCompatState, runCompatibilityAudit } from "./compat.mjs";
 import { readHookEvents } from "./hook-ledger.mjs";
 import {
   buildForkHandoff,
@@ -32,7 +35,8 @@ import { compareSessions } from "./compare.mjs";
 import { exportTrajectoryToFile } from "./exporter.mjs";
 
 const APP_URI = "ui://trajectory-lens/app.html";
-const SERVER_INFO = { name: "trajectory-lens", version: "1.0.0" };
+const SERVER_INFO = { name: "trajectory-lens", version: "1.1.0" };
+const OPEN_INLINE_LIMIT_BYTES = 550 * 1024;
 const MAX_TOOL_PAYLOAD_BYTES = 650 * 1024;
 
 const META_PANEL = {
@@ -152,6 +156,22 @@ const TOOLS = [
         outputDir: {
           type: "string",
           description: "Optional custom output directory path.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "trajectory_compat_check",
+    title: "Antigravity Compatibility Audit",
+    description:
+      "Check whether Trajectory Lens is adapted to the current Antigravity runtime version, inspect newly introduced tools/step types/keys, verify ConversationService connectivity, and check global install drift.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sampleLimit: {
+          type: "number",
+          description: "Maximum recent sessions to audit (default: 15, max: 50).",
         },
       },
       additionalProperties: false,
@@ -283,6 +303,19 @@ const TOOLS = [
     },
     _meta: META_APP_ONLY,
   },
+  {
+    name: "app_compat_check",
+    title: "App: Compatibility Audit",
+    description: "App-only: run Antigravity compatibility & schema drift audit.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sampleLimit: { type: "number" },
+      },
+      additionalProperties: false,
+    },
+    _meta: META_APP_ONLY,
+  },
 ];
 
 function resolveUiHtmlPath() {
@@ -375,6 +408,24 @@ function ensurePayloadWithinBudget(structured) {
   for (const n of traj.dag?.nodes || []) {
     n.sublabel = "";
   }
+
+  if (Buffer.byteLength(JSON.stringify(cloned), "utf8") <= MAX_TOOL_PAYLOAD_BYTES) {
+    return cloned;
+  }
+
+  // Pass 4: omit prebuilt DAG & per-tool fileRefs for 1000+ step sessions (client derives DAG from turns)
+  for (const t of traj.turns || []) {
+    for (const inv of t.invocations || []) {
+      for (const tc of inv.toolCalls || []) {
+        tc.fileRefs = [];
+        if (tc.subagentSpawn) {
+          tc.subagentSpawn.promptPreview = "";
+        }
+      }
+    }
+  }
+  traj.dag = { nodes: [], edges: [] };
+  traj.dagOmitted = true;
   return cloned;
 }
 
@@ -422,17 +473,63 @@ function resolveTargetId(requestedId, ctx) {
   });
 }
 
-function handleToolCall(name, args = {}) {
+function buildQuickCompatStatus(pluginDataDir) {
+  const compat = readCompatState(pluginDataDir);
+  const current = process.env.ANTIGRAVITY_LS_VERSION?.trim() || compat.lastSeenAntigravityVersion || null;
+  const adapted = compat.adaptedAntigravityVersion || null;
+  let status = "up_to_date";
+  if (current && !adapted) status = "needs_adaptation";
+  else if (current && adapted && current !== adapted) status = "needs_adaptation";
+  return {
+    currentAntigravityVersion: current,
+    adaptedAntigravityVersion: adapted,
+    pluginVersion: SERVER_INFO.version,
+    status,
+  };
+}
+
+function applyLiveMetaToTrajectory(traj, live) {
+  if (!traj?.meta || !live) return;
+  const officialTitle = live.title || live.summary;
+  if (live.title || (traj.meta.title?.startsWith("Session ") && officialTitle)) {
+    traj.meta.title = live.title || officialTitle || traj.meta.title;
+  }
+  if (live.runState) traj.meta.runState = live.runState;
+  if (live.parentConversationId) traj.meta.parentConversationId = live.parentConversationId;
+  if (Array.isArray(live.tags) && live.tags.length > 0) traj.meta.tags = live.tags;
+}
+
+function formatCompatText(audit) {
+  const lines = [
+    `Trajectory Lens Compatibility Audit — status: ${audit.status}`,
+    `Plugin: v${audit.pluginVersion || "?"} (installed global: v${audit.installedVersion || "not installed"})`,
+    `Antigravity LS: current=${audit.currentAntigravityVersion || "unknown"}, adapted=${audit.adaptedAntigravityVersion || "unrecorded"}`,
+    `Host Limits: maxInFlightAppCalls=${audit.hostLimits?.maxInFlightAppCalls}, maxCallToolResultMiB=${audit.hostLimits?.maxCallToolResultMiB}, ConversationService=${audit.conversationApiAvailable ? "live" : "offline"}`,
+    `Scanned ${audit.scannedSessions} session(s) | Models: ${audit.modelsSeen.join(", ") || "none"}`,
+    `Unclassified tools: ${audit.unclassifiedTools.length > 0 ? audit.unclassifiedTools.join(", ") : "none"} | Unknown step types: ${audit.unknownStepTypes.length > 0 ? audit.unknownStepTypes.join(", ") : "none"} | New keys: ${audit.newTopKeys.length > 0 ? audit.newTopKeys.join(", ") : "none"}`,
+  ];
+  if (audit.findings.length > 0) {
+    lines.push("Findings:");
+    for (const f of audit.findings) {
+      lines.push(`- [${f.severity}] ${f.code}: ${f.message}`);
+    }
+  }
+  return lines.join("\n");
+}
+
+async function handleToolCall(name, args = {}) {
   const ctx = getContext();
 
   if (name === "open_trajectory_lens") {
     const targetId = resolveTargetId(args.conversationId, ctx);
-    const sessions = listAllSessions({
+    const liveRes = await listLiveConversations({ pageSize: 50 }).catch(() => ({ available: false, map: new Map() }));
+    const rawSessions = listAllSessions({
       brainRoots: ctx.brainRoots,
       activeConversationId: ctx.activeSession?.conversationId || null,
       limit: 35,
       pluginDataDir: ctx.pluginDataDir,
     });
+    const sessions = enrichSessionsWithLiveApi(rawSessions, liveRes.map);
 
     let trajectory = null;
     let loadError = null;
@@ -444,20 +541,37 @@ function handleToolCall(name, args = {}) {
           previewChars: 240,
           includeSubagentTree: true,
         });
+        const liveConv = liveRes.map.get(targetId) || (await getLiveConversation(targetId).catch(() => null));
+        applyLiveMetaToTrajectory(trajectory, liveConv);
       } catch (err) {
         loadError = err.message;
       }
     }
 
-    const structured = ensurePayloadWithinBudget({
+    const compatStatus = buildQuickCompatStatus(ctx.pluginDataDir);
+    const basePayload = {
       initialTab: args.tab || "ledger",
       plainGuide: typeof args.plainGuide === "boolean" ? args.plainGuide : false,
       activeConversationId: ctx.activeSession?.conversationId || null,
       selectedConversationId: targetId,
+      compatStatus,
       sessions,
       trajectory,
       loadError,
-    });
+    };
+
+    const rawSize = Buffer.byteLength(JSON.stringify(basePayload), "utf8");
+    let structured = basePayload;
+    if (trajectory && rawSize > OPEN_INLINE_LIMIT_BYTES) {
+      // Keep open_trajectory_lens well below Antigravity's 1 MiB CallToolResult storage cap;
+      // the UI immediately fetches full payload via app-only app_load_trajectory.
+      structured = {
+        ...basePayload,
+        trajectory: null,
+        deferredLoad: true,
+        metaPreview: trajectory.meta,
+      };
+    }
 
     const summaryText = trajectory
       ? formatSummaryText(trajectory, false)
@@ -549,8 +663,22 @@ function handleToolCall(name, args = {}) {
     };
   }
 
+  if (name === "trajectory_compat_check") {
+    const audit = await runCompatibilityAudit({
+      pluginRoot: getPluginRoot(),
+      pluginDataDir: ctx.pluginDataDir,
+      brainRoots: ctx.brainRoots,
+      sampleLimit: Number(args.sampleLimit) || 15,
+    });
+    return {
+      content: [{ type: "text", text: formatCompatText(audit) }],
+      structuredContent: audit,
+    };
+  }
+
   if (name === "app_list_sessions") {
-    const sessions = listAllSessions({
+    const liveRes = await listLiveConversations({ pageSize: 60 }).catch(() => ({ available: false, map: new Map() }));
+    const rawSessions = listAllSessions({
       brainRoots: ctx.brainRoots,
       activeConversationId: ctx.activeSession?.conversationId || null,
       limit: Number(args.limit) || 60,
@@ -558,8 +686,10 @@ function handleToolCall(name, args = {}) {
       surface: args.surface || "all",
       pluginDataDir: ctx.pluginDataDir,
     });
+    const sessions = enrichSessionsWithLiveApi(rawSessions, liveRes.map);
     const payload = {
       activeConversationId: ctx.activeSession?.conversationId || null,
+      conversationApiAvailable: liveRes.available,
       sessions,
     };
     return {
@@ -582,6 +712,8 @@ function handleToolCall(name, args = {}) {
       previewChars: 240,
       includeSubagentTree: args.includeSubagentTree !== false,
     });
+    const liveConv = await getLiveConversation(targetId).catch(() => null);
+    applyLiveMetaToTrajectory(traj, liveConv);
     const structured = ensurePayloadWithinBudget({ trajectory: traj });
     return {
       content: [{ type: "text", text: `Loaded ${targetId} (${traj.meta.stepCount} steps)` }],
@@ -694,6 +826,19 @@ function handleToolCall(name, args = {}) {
     };
   }
 
+  if (name === "app_compat_check") {
+    const audit = await runCompatibilityAudit({
+      pluginRoot: getPluginRoot(),
+      pluginDataDir: ctx.pluginDataDir,
+      brainRoots: ctx.brainRoots,
+      sampleLimit: Number(args.sampleLimit) || 15,
+    });
+    return {
+      content: [{ type: "text", text: formatCompatText(audit) }],
+      structuredContent: audit,
+    };
+  }
+
   throw new McpError(ErrorCode.MethodNotFound, `Unknown tool: ${name}`);
 }
 
@@ -752,7 +897,7 @@ export function createServer() {
     const toolName = request.params?.name;
     const args = request.params?.arguments || {};
     try {
-      return handleToolCall(toolName, args);
+      return await handleToolCall(toolName, args);
     } catch (err) {
       if (err instanceof McpError) throw err;
       return {

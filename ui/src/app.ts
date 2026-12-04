@@ -11,6 +11,7 @@ import { renderGraphHtml } from "./render-graph.ts";
 import { renderInspectorHtml, renderLedgerHtml } from "./render-ledger.ts";
 import { renderSubagentsHtml } from "./render-subagents.ts";
 import type {
+  CompatStatus,
   InspectorSubTab,
   Lang,
   LedgerFilter,
@@ -21,7 +22,7 @@ import type {
 } from "./types.ts";
 import { esc, fmtDateCompact, fmtMs, fmtNum, ToolCallQueue } from "./utils.ts";
 
-const app = new App({ name: "Trajectory Lens", version: "1.0.0" }, {});
+const app = new App({ name: "Trajectory Lens", version: "1.1.0" }, {});
 const rpcQueue = new ToolCallQueue();
 
 const ToggleAuxPaneResultSchema = z
@@ -35,6 +36,10 @@ let activeTab: TabId = "ledger";
 let plainGuide = false;
 let liveFollow = true;
 let showScopeInfo = false;
+let showCompatPanel = false;
+let compatStatus: CompatStatus | null = null;
+let compatAudit: any = null;
+let compatLoading = false;
 let loading = true;
 let statusBanner: { kind: "info" | "ok" | "err"; text: string } | null = null;
 
@@ -325,6 +330,29 @@ async function runDeepSearch() {
   }
 }
 
+async function runCompatCheck() {
+  compatLoading = true;
+  render();
+  try {
+    const res = await callServer("app_compat_check", { sampleLimit: 15 });
+    const sc = res?.structuredContent as any;
+    if (sc) {
+      compatAudit = sc;
+      compatStatus = {
+        currentAntigravityVersion: sc.currentAntigravityVersion || null,
+        adaptedAntigravityVersion: sc.adaptedAntigravityVersion || null,
+        pluginVersion: sc.pluginVersion || undefined,
+        status: sc.status || "up_to_date",
+      };
+    }
+  } catch (err) {
+    statusBanner = { kind: "err", text: err instanceof Error ? err.message : String(err) };
+  } finally {
+    compatLoading = false;
+    render();
+  }
+}
+
 async function runCompare() {
   if (!compareLeftId || !compareRightId) return;
   compareLoading = true;
@@ -454,7 +482,9 @@ function renderSessionsTabHtml(): string {
                       <tr data-pick-session="${esc(s.conversationId)}" style="cursor:pointer;${s.conversationId === selectedConversationId ? "background:var(--tl-info-bg)" : ""}">
                         <td>
                           <strong>${esc(s.title)}</strong>
+                          ${s.runState === "RUN_STATE_RUNNING" ? `<span class="tl-pill info">${esc(t(lang, "runningBadge"))}</span>` : ""}
                           ${s.isActive ? `<span class="tl-pill ok">ACTIVE</span>` : ""}
+                          ${s.pinned ? `<span class="tl-pill">PIN</span>` : ""}
                           ${s.hasSubagents ? `<span class="tl-pill info">subagents</span>` : ""}
                           ${s.hasHookTelemetry ? `<span class="tl-pill">hook</span>` : ""}
                           <div class="tl-muted tl-mono" style="font-size:10.5px">${esc(s.conversationId)}</div>
@@ -572,6 +602,14 @@ function render() {
       )}</aside>`
     : "";
 
+  const compatOk = !compatStatus || compatStatus.status === "up_to_date";
+  const compatVer = compatStatus?.currentAntigravityVersion;
+  const compatPillLabel = compatVer
+    ? `AGY ${compatVer} ${compatOk ? "✓" : "!"}`
+    : compatOk
+    ? t(lang, "compatOk")
+    : t(lang, "compatWarn");
+
   root.innerHTML = `
     <div class="tl-shell">
       <header class="tl-header">
@@ -579,7 +617,9 @@ function render() {
           <div class="tl-brand">
             <span class="tl-title">${esc(t(lang, "appTitle"))}</span>
             <select id="tl-session-select" class="tl-session-select" aria-label="Session picker">${sessionOptions}</select>
+            ${m?.runState === "RUN_STATE_RUNNING" ? `<span class="tl-pill info">${esc(t(lang, "runningBadge"))}</span>` : ""}
             <button class="tl-pill ${showScopeInfo ? "info" : "ok"}" data-toggle-scope="1" title="${esc(t(lang, "scopeNoticeTitle"))}">${esc(t(lang, "safeMode"))}</button>
+            <button class="tl-pill ${compatOk ? "ok" : "warn"}" data-toggle-compat="1" title="${esc(t(lang, "compatTitle"))}">${esc(compatPillLabel)}</button>
             ${m ? `<span class="tl-pill ${m.hasHookTelemetry ? "ok" : ""}">${esc(m.hasHookTelemetry ? t(lang, "hookBadgeOn") : t(lang, "hookBadgeOff"))}</span>` : ""}
           </div>
           <div class="tl-actions">
@@ -606,6 +646,38 @@ function render() {
           ${
             showScopeInfo
               ? `<div class="tl-banner info"><div class="tl-step-top"><strong>${esc(t(lang, "scopeNoticeTitle"))}</strong><button class="tl-btn" data-toggle-scope="1">✕</button></div><div style="margin-top:4px">${esc(t(lang, "scopeNoticeBody"))}</div></div>`
+              : ""
+          }
+          ${
+            showCompatPanel
+              ? `<div class="tl-card">
+                   <div class="tl-card-hd">
+                     <span>${esc(t(lang, "compatTitle"))}</span>
+                     <div style="display:flex;gap:6px">
+                       <button class="tl-btn" data-run-compat="1" ${compatLoading ? "disabled" : ""}>${esc(t(lang, "refresh"))}</button>
+                       <button class="tl-btn" data-toggle-compat="1">✕</button>
+                     </div>
+                   </div>
+                   ${
+                     compatLoading && !compatAudit
+                       ? `<div class="tl-muted">${esc(t(lang, "compatChecking"))}</div>`
+                       : compatAudit
+                       ? `<div style="display:grid;gap:4px;font-size:11.5px">
+                            <div><strong>Status:</strong> <span class="tl-pill ${compatAudit.status === "up_to_date" ? "ok" : "warn"}">${esc(compatAudit.status)}</span> · <strong>Plugin:</strong> v${esc(compatAudit.pluginVersion || "?")} (global v${esc(compatAudit.installedVersion || "?")})</div>
+                            <div><strong>Antigravity LS:</strong> current=<code>${esc(compatAudit.currentAntigravityVersion || "unknown")}</code> · adapted=<code>${esc(compatAudit.adaptedAntigravityVersion || "unrecorded")}</code> · ConversationService=${compatAudit.conversationApiAvailable ? "live" : "offline"}</div>
+                            <div><strong>Host Limits:</strong> maxInFlight=${esc(compatAudit.hostLimits?.maxInFlightAppCalls)} · toolResultCap=${esc(compatAudit.hostLimits?.maxCallToolResultMiB)} MiB · scanned=${esc(compatAudit.scannedSessions)} session(s)</div>
+                            <div><strong>Models:</strong> ${esc((compatAudit.modelsSeen || []).join(", ") || "—")}</div>
+                            <div><strong>Unclassified tools:</strong> ${esc((compatAudit.unclassifiedTools || []).join(", ") || "none")} · <strong>Unknown step types:</strong> ${esc((compatAudit.unknownStepTypes || []).join(", ") || "none")} · <strong>New keys:</strong> ${esc((compatAudit.newTopKeys || []).join(", ") || "none")}</div>
+                            ${
+                              (compatAudit.findings || []).length > 0
+                                ? `<div style="margin-top:4px">${compatAudit.findings.map((f: any) => `<div>• [${esc(f.severity)}] ${esc(f.message)}</div>`).join("")}</div>`
+                                : ""
+                            }
+                            ${compatAudit.status !== "up_to_date" ? `<div class="tl-muted" style="margin-top:4px">Run <code>${esc(compatAudit.recommendedCommand || "npm run adapt")}</code> to sync &amp; re-verify.</div>` : ""}
+                          </div>`
+                       : `<div class="tl-muted">${esc(t(lang, "compatChecking"))}</div>`
+                   }
+                 </div>`
               : ""
           }
           ${
@@ -668,6 +740,21 @@ function bindEvents() {
       showScopeInfo = !showScopeInfo;
       render();
     })
+  );
+
+  document.querySelectorAll<HTMLElement>("[data-toggle-compat]").forEach((el) =>
+    el.addEventListener("click", () => {
+      showCompatPanel = !showCompatPanel;
+      if (showCompatPanel && !compatAudit && !compatLoading) {
+        void runCompatCheck();
+      } else {
+        render();
+      }
+    })
+  );
+
+  document.querySelectorAll<HTMLElement>("[data-run-compat]").forEach((el) =>
+    el.addEventListener("click", () => void runCompatCheck())
   );
 
   document.querySelectorAll<HTMLElement>("[data-dismiss-banner]").forEach((el) =>
@@ -974,6 +1061,7 @@ app.ontoolresult = (result: any) => {
     if (sc.initialTab) activeTab = normalizeTab(sc.initialTab);
     if (typeof sc.plainGuide === "boolean") plainGuide = sc.plainGuide;
     if (sc.activeConversationId) activeConversationId = sc.activeConversationId;
+    if (sc.compatStatus) compatStatus = sc.compatStatus as CompatStatus;
     if (Array.isArray(sc.sessions)) {
       sessions = sc.sessions;
       if (!compareLeftId && sessions.length >= 1) compareLeftId = sessions[0].conversationId;
@@ -983,6 +1071,10 @@ app.ontoolresult = (result: any) => {
       trajectory = sc.trajectory as TrajectoryData;
       selectedConversationId = trajectory.meta.conversationId;
       rebuildReplayOrder();
+    } else if (sc.deferredLoad && sc.selectedConversationId) {
+      selectedConversationId = sc.selectedConversationId;
+      statusBanner = { kind: "info", text: t(lang, "deferredLoading") };
+      void loadTrajectory(sc.selectedConversationId, false);
     } else if (sc.loadError) {
       statusBanner = { kind: "err", text: String(sc.loadError) };
     }

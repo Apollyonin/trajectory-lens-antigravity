@@ -112,6 +112,7 @@ async function main() {
   const dataDir = resolveDataDir();
   const hookEventName = String(payload.hookEventName || "");
   const convId = sanitizeSessionId(payload.conversationId);
+  const antigravityVersion = process.env.ANTIGRAVITY_LS_VERSION?.trim() || null;
 
   const record = {
     tsMs: nowMs,
@@ -119,6 +120,10 @@ async function main() {
     event: hookEventName,
     conversationId: convId,
   };
+
+  if (antigravityVersion) {
+    record.antigravityVersion = antigravityVersion;
+  }
 
   if (typeof payload.modelName === "string" && payload.modelName.trim()) {
     record.modelName = payload.modelName.trim();
@@ -204,11 +209,29 @@ async function main() {
       workspacePaths: record.workspacePaths || prev.workspacePaths || [],
       modelName: record.modelName || prev.modelName || null,
       cwd: record.cwd || prev.cwd || null,
+      antigravityVersion: antigravityVersion || prev.antigravityVersion || null,
       lastEvent: hookEventName || prev.lastEvent || null,
       updatedAtMs: nowMs,
       updatedAtIso: record.tsIso,
     };
     atomicWriteJson(activePath, nextActive);
+
+    if (antigravityVersion) {
+      const compatPath = path.join(dataDir, "compat-state.json");
+      let compat = {};
+      try {
+        if (fs.existsSync(compatPath)) {
+          compat = JSON.parse(fs.readFileSync(compatPath, "utf8")) || {};
+        }
+      } catch {
+        compat = {};
+      }
+      if (compat.lastSeenAntigravityVersion !== antigravityVersion) {
+        compat.lastSeenAntigravityVersion = antigravityVersion;
+        compat.lastSeenAtIso = record.tsIso;
+        atomicWriteJson(compatPath, compat);
+      }
+    }
   } catch {
     // Non-fatal: passive telemetry must never interrupt the agent loop
   }

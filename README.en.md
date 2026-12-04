@@ -13,6 +13,7 @@
 - **Session Compare**: Side-by-side KPI comparison table and overlaid context curves across any two local sessions.
 - **Plain-Language Guide**: One-click `ZH` / `EN` toggle translating low-level telemetry into clear turn summaries and glossary cards.
 - **Offline Export & Step Fork**: Export standalone single-file interactive HTML replay pages or Markdown audit reports; trigger a fork-like handoff conversation (`target: "new"`) from any historical step.
+- **Antigravity `hub-2.38.0` Adaptation & Self-Update Toolchain (v1.1.0)**: Integrates official `ConversationService` (live titles, `RUN_STATE_RUNNING` badge, pinned/starred metadata), classifies `update_focus` / `update_steps` / `run_workflow` and `CLEARED` steps, uses `deferredLoad` on 1,000+ step sessions to stay below the `1 MiB` `CallToolResult` cap, and ships `npm run doctor` / `npm run adapt` + `trajectory_compat_check` for one-command upgrade adaptation.
 
 ---
 

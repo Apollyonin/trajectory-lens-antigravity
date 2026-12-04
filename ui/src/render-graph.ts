@@ -151,11 +151,88 @@ export function computeDagLayout(
   return { positioned, posMap, edges, width, height };
 }
 
+function deriveDagFromTurns(traj: TrajectoryData): { nodes: DagNode[]; edges: DagEdge[] } {
+  const nodes: DagNode[] = [];
+  const edges: DagEdge[] = [];
+  let pendingExitIds: string[] = [];
+
+  const connectFromPending = (targetId: string, kind = "flow") => {
+    for (const srcId of pendingExitIds) {
+      if (srcId && srcId !== targetId) edges.push({ from: srcId, to: targetId, kind });
+    }
+  };
+
+  for (const turn of traj.turns || []) {
+    if (turn.userStepIndex !== null && turn.userStepIndex !== undefined) {
+      const uId = `step-${turn.userStepIndex}`;
+      nodes.push({
+        id: uId,
+        stepIndex: turn.userStepIndex,
+        turnIndex: turn.turnIndex,
+        kind: "user",
+        category: "user",
+        label: (turn.userGoal || `Turn ${turn.turnIndex}`).slice(0, 32),
+        status: "DONE",
+        durationMs: null,
+        tokens: null,
+      });
+      connectFromPending(uId, "turn");
+      pendingExitIds = [uId];
+    }
+
+    for (const inv of turn.invocations || []) {
+      const pId = `step-${inv.stepIndex}`;
+      const hasTools = inv.toolCalls.length > 0;
+      nodes.push({
+        id: pId,
+        stepIndex: inv.stepIndex,
+        turnIndex: turn.turnIndex,
+        kind: hasTools ? "planner" : "reply",
+        category: "model",
+        label: hasTools ? `Planner #${inv.stepIndex} (${inv.toolCalls.length})` : `Reply #${inv.stepIndex}`,
+        sublabel: inv.model || "",
+        status: inv.status || "DONE",
+        durationMs: inv.durationMs,
+        tokens: inv.contextTokens || null,
+      });
+      connectFromPending(pId, pendingExitIds.length > 1 ? "join" : "flow");
+      if (hasTools) {
+        const branches: string[] = [];
+        inv.toolCalls.forEach((tc, idx) => {
+          const tId = tc.stepIndex !== null && tc.stepIndex !== undefined ? `step-${tc.stepIndex}` : `tc-${inv.stepIndex}-${idx}`;
+          nodes.push({
+            id: tId,
+            stepIndex: tc.stepIndex ?? inv.stepIndex,
+            turnIndex: turn.turnIndex,
+            kind: tc.subagentSpawn?.childConversationId ? "subagent" : "tool",
+            category: tc.category,
+            label: tc.name,
+            sublabel: (tc.argsSummary || "").slice(0, 26),
+            status: tc.error ? "ERROR" : tc.status || "DONE",
+            durationMs: tc.durationMs,
+            tokens: null,
+            parallelIndex: idx,
+            parallelTotal: inv.toolCalls.length,
+          });
+          edges.push({ from: pId, to: tId, kind: inv.toolCalls.length > 1 ? "parallel" : "tool" });
+          branches.push(tId);
+        });
+        pendingExitIds = branches;
+      } else {
+        pendingExitIds = [pId];
+      }
+    }
+  }
+  return { nodes, edges };
+}
+
 export function renderGraphHtml(traj: TrajectoryData, state: GraphViewState): string {
   const { lang, orientation, turnFilter, categoryFilter, selectedStepIndex } = state;
+  const sourceDag =
+    traj.dagOmitted || !traj.dag?.nodes?.length ? deriveDagFromTurns(traj) : traj.dag;
   const layout = computeDagLayout(
-    traj.dag.nodes,
-    traj.dag.edges,
+    sourceDag.nodes,
+    sourceDag.edges,
     orientation,
     turnFilter,
     categoryFilter

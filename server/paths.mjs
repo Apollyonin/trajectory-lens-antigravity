@@ -55,6 +55,13 @@ export function discoverBrainRoots(pluginDataDir = getPluginDataDir(), extraRoot
     });
   }
 
+  if (process.env.ANTIGRAVITY_APP_DATA_DIR?.trim()) {
+    candidates.push({
+      surface: "app",
+      path: path.join(path.resolve(process.env.ANTIGRAVITY_APP_DATA_DIR.trim()), "brain"),
+    });
+  }
+
   if (pluginDataDir) {
     let cur = path.resolve(pluginDataDir);
     for (let i = 0; i < 6; i++) {
@@ -349,6 +356,30 @@ export function resolveLatestConversationId({
     pluginDataDir,
   });
   return sessions.length > 0 ? sessions[0].conversationId : null;
+}
+
+export function enrichSessionsWithLiveApi(sessions, liveMap) {
+  if (!Array.isArray(sessions) || !(liveMap instanceof Map) || liveMap.size === 0) {
+    return sessions;
+  }
+  return sessions.map((s) => {
+    const live = liveMap.get(s.conversationId);
+    if (!live) return s;
+    const officialTitle = live.title || live.summary;
+    const fallbackPlaceholder = s.title?.startsWith("Session ");
+    return {
+      ...s,
+      title: live.title || (fallbackPlaceholder && officialTitle ? officialTitle : s.title) || officialTitle || s.title,
+      liveSummary: live.summary || null,
+      runState: live.runState || null,
+      parentConversationId: live.parentConversationId || null,
+      rootConversationId: live.rootConversationId || null,
+      tags: live.tags || [],
+      pinned: Boolean(live.pinned),
+      starred: Boolean(live.starred),
+      archived: Boolean(live.archived),
+    };
+  });
 }
 
 export function toFileUri(filePath) {

@@ -19,6 +19,21 @@ export interface SessionSummary {
   hasSubagents: boolean;
   hasHookTelemetry: boolean;
   isActive?: boolean;
+  liveSummary?: string | null;
+  runState?: string | null;
+  parentConversationId?: string | null;
+  rootConversationId?: string | null;
+  tags?: string[];
+  pinned?: boolean;
+  starred?: boolean;
+  archived?: boolean;
+}
+
+export interface CompatStatus {
+  currentAntigravityVersion: string | null;
+  adaptedAntigravityVersion: string | null;
+  pluginVersion?: string;
+  status: "up_to_date" | "needs_adaptation" | "drift_detected";
 }
 
 export interface ToolCallExec {
@@ -152,6 +167,9 @@ export interface TrajectoryData {
     partialTranscript: boolean;
     transcriptBytes: number;
     revision: string;
+    runState?: string | null;
+    parentConversationId?: string | null;
+    tags?: string[];
     limitations?: Record<string, unknown>;
   };
   tokenSummary: {
@@ -179,6 +197,7 @@ export interface TrajectoryData {
     nodes: DagNode[];
     edges: DagEdge[];
   };
+  dagOmitted?: boolean;
   subagentRefs: any[];
   subagentTree: SubagentNode | null;
   analytics: {

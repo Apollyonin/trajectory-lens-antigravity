@@ -221,7 +221,13 @@ export function renderLedgerHtml(traj: TrajectoryData, state: LedgerRenderState)
                 <span class="tl-step-idx">#${tcStep}</span>
                 <strong>${esc(tc.name)}</strong>
                 <span class="tl-pill">${esc(tc.category)}</span>
-                ${tc.error ? `<span class="tl-pill err">${esc(tc.error.slice(0, 48))}</span>` : `<span class="tl-pill ok">DONE</span>`}
+                ${
+                  tc.error
+                    ? `<span class="tl-pill err">${esc(tc.error.slice(0, 48))}</span>`
+                    : tc.status === "CLEARED"
+                    ? `<span class="tl-pill warn">CLEARED</span>`
+                    : `<span class="tl-pill ok">${esc(tc.status || "DONE")}</span>`
+                }
                 ${isSub ? `<span class="tl-pill info">subagent:${esc(tc.subagentSpawn!.childConversationId!.slice(0, 8))}</span>` : ""}
               </div>
               <div class="tl-turn-meta">

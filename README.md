@@ -15,6 +15,7 @@
 - **Session Compare（双会话对比）**：任意两个本地会话的 KPI 差异对比表与上下文增长叠加曲线。
 - **Plain-Language Guide（`白话导读`）**：一键切换 `ZH` / `EN` 通俗导读模式，将底层遥测翻译为面向初学者的轮次总结与术语卡片。
 - **Offline Export & Step Fork（离线导出与历史步骤类 Fork 交接）**：导出可离线回放的单文件交互式 HTML 报告或 Markdown 审计报告；支持从任意历史步骤触发新交接会话（`target: "new"`）。
+- **Antigravity `hub-2.38.0` 适配与版本自检（v1.1.0）**：对接官方 `ConversationService`（同步会话官方标题、`RUN_STATE_RUNNING` 状态与置顶标记）；支持 `update_focus` / `update_steps` / `run_workflow` 与 `CLEARED` 步骤解析；针对千步级超长会话自动采用 `deferredLoad` 延迟拉取，规避 `1 MiB` 步长上限；内置 `npm run doctor` / `npm run adapt` 与 `trajectory_compat_check` 一键检测并自适配 Antigravity 版本升级。
 
 ---
 

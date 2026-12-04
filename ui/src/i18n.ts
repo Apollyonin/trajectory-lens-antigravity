@@ -97,6 +97,12 @@ const DICT: Record<Lang, Record<string, string>> = {
     ctxChartTitle: "上下文增长与前缀缓存命中趋势",
     catChartTitle: "工具类别分布",
     noInsights: "本次会话轨迹平稳，未检测到重试死循环、缓存骤降或长尾异常。",
+    runningBadge: "运行中",
+    compatOk: "已适配",
+    compatWarn: "待适配",
+    compatTitle: "Antigravity 版本适配检查",
+    compatChecking: "正在扫描版本与轨迹兼容性...",
+    deferredLoading: "超长会话：正在按需加载完整轨迹...",
   },
   en: {
     appTitle: "Trajectory Lens",
@@ -176,6 +182,12 @@ const DICT: Record<Lang, Record<string, string>> = {
     ctxChartTitle: "Context Window & Prompt Cache Hit Trend",
     catChartTitle: "Tool Category Mix",
     noInsights: "Execution looks healthy — no retry loops, cache drops, or latency outliers flagged.",
+    runningBadge: "RUNNING",
+    compatOk: "Adapted",
+    compatWarn: "Adapt Needed",
+    compatTitle: "Antigravity Compatibility Audit",
+    compatChecking: "Scanning Antigravity version & schema compatibility...",
+    deferredLoading: "Large session: loading full trajectory on demand...",
   },
 };
 

@@ -12,6 +12,35 @@ const MAX_READ_BYTES = 24 * 1024 * 1024;
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const COMPACTION_TYPES = new Set(["CHECKPOINT", "COMPACTION", "CONTEXT_COMPACTION"]);
 
+export const KNOWN_STEP_TYPES = new Set([
+  "USER_INPUT",
+  "PLANNER_RESPONSE",
+  "GENERIC",
+  "SYSTEM_MESSAGE",
+  "CHECKPOINT",
+  "COMPACTION",
+  "CONTEXT_COMPACTION",
+  "ERROR_MESSAGE",
+]);
+
+export const KNOWN_TOP_KEYS = new Set([
+  "step_index",
+  "type",
+  "source",
+  "status",
+  "created_at",
+  "model",
+  "input_tokens",
+  "output_tokens",
+  "cache_read_tokens",
+  "thinking",
+  "content",
+  "tool_calls",
+  "media",
+  "error",
+  "truncated_fields",
+]);
+
 const TOOL_CATEGORY_MAP = {
   read_file: "explore",
   view_file: "explore",
@@ -27,6 +56,7 @@ const TOOL_CATEGORY_MAP = {
   write_to_file: "edit",
   replace_file_content: "edit",
   multi_replace_file_content: "edit",
+  generate_image: "edit",
   run_command: "execute",
   command_status: "execute",
   send_command_input: "execute",
@@ -41,6 +71,9 @@ const TOOL_CATEGORY_MAP = {
   exit_plan_mode: "agent",
   ask_question: "agent",
   schedule: "agent",
+  update_focus: "agent",
+  update_steps: "agent",
+  run_workflow: "agent",
   call_mcp_tool: "mcp",
   list_resources: "mcp",
   read_resource: "mcp",
@@ -188,6 +221,7 @@ export function parseToolTimestamps(content) {
 
 function detectToolError(toolName, genericRow) {
   if (!genericRow) return null;
+  if (genericRow.status === "CLEARED") return null;
   if (genericRow.error) return String(genericRow.error);
   if (genericRow.status === "ERROR") return "Step status ERROR";
   const content = typeof genericRow.content === "string" ? genericRow.content : "";
@@ -273,11 +307,47 @@ export function extractSubagentSpawn(toolCall, pairedGenericContent) {
       promptPreview: previewText(String(args.Message || ""), 180).text,
     };
   }
+  if (name === "run_workflow" || name === "swarm") {
+    let childConversationId = null;
+    if (typeof pairedGenericContent === "string") {
+      const m =
+        pairedGenericContent.match(/"conversationId"\s*:\s*"([0-9a-f-]{36})"/i) ||
+        pairedGenericContent.match(/conversationId[=:\s]+([0-9a-f-]{36})/i);
+      if (m) childConversationId = m[1];
+    }
+    if (childConversationId) {
+      return {
+        kind: name,
+        childConversationId,
+        role: args.name || args.title || args.Description || name,
+        typeName: name,
+        model: args.model || null,
+        workspace: args.workspace || null,
+        promptPreview: previewText(String(args.brief || args.Description || args.ScriptPath || ""), 180).text,
+      };
+    }
+  }
   return null;
 }
 
 function summarizeArgs(name, args) {
   if (!args || typeof args !== "object") return "";
+  if (name === "update_focus" && typeof args.focus === "string") {
+    return previewText(args.focus, 120).text;
+  }
+  if (name === "update_steps" && Array.isArray(args.steps)) {
+    const total = args.steps.length;
+    const done = args.steps.filter((s) => s?.status === "done").length;
+    const active = args.steps.filter((s) => s?.status === "in_progress").length;
+    return `${total} steps (${done} done, ${active} active)`;
+  }
+  if (name === "run_workflow") {
+    return previewText(String(args.Description || args.ScriptPath || "workflow"), 120).text;
+  }
+  if (name === "swarm") {
+    const parts = [args.action, args.name, args.title].filter(Boolean);
+    if (parts.length > 0) return previewText(parts.join(" "), 120).text;
+  }
   if (args.CommandLine) return previewText(String(args.CommandLine), 120).text;
   if (args.Path) return previewText(String(args.Path), 120).text;
   if (args.TargetFile) return previewText(String(args.TargetFile), 120).text;
