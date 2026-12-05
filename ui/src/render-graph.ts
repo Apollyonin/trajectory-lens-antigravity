@@ -1,3 +1,4 @@
+import { actualSize, cameraTransform, type Camera } from "./graph-viewport.ts";
 import { t } from "./i18n.ts";
 import type { DagEdge, DagNode, Lang, TrajectoryData } from "./types.ts";
 import { esc, fmtMs, fmtNum } from "./utils.ts";
@@ -8,9 +9,8 @@ export interface GraphViewState {
   turnFilter: number | "all";
   categoryFilter: string;
   selectedStepIndex: number | null;
-  zoom: number;
-  panX: number;
-  panY: number;
+  camera: Camera | null;
+  fitMode: boolean;
 }
 
 const NODE_W = 166;
@@ -238,6 +238,16 @@ export function renderGraphHtml(traj: TrajectoryData, state: GraphViewState): st
     categoryFilter
   );
 
+  const first = layout.positioned[0] ?? { x: 0, y: 0 };
+  const bounds = { left: first.x, top: first.y, right: first.x + NODE_W, bottom: first.y + NODE_H };
+  for (const { x, y } of layout.positioned) {
+    bounds.left = Math.min(bounds.left, x);
+    bounds.top = Math.min(bounds.top, y);
+    bounds.right = Math.max(bounds.right, x + NODE_W);
+    bounds.bottom = Math.max(bounds.bottom, y + NODE_H);
+  }
+  const camera = state.camera ?? actualSize(first);
+
   const turnOptions = [
     `<option value="all" ${turnFilter === "all" ? "selected" : ""}>${esc(t(lang, "graphAllTurns"))} (${traj.turns.length})</option>`,
     ...traj.turns.map(
@@ -318,19 +328,23 @@ export function renderGraphHtml(traj: TrajectoryData, state: GraphViewState): st
       <select id="tl-graph-cat" class="tl-btn">${catOptions}</select>
       <button class="tl-btn ${orientation === "LR" ? "active" : ""}" data-graph-orient="LR">${esc(t(lang, "graphLR"))}</button>
       <button class="tl-btn ${orientation === "TB" ? "active" : ""}" data-graph-orient="TB">${esc(t(lang, "graphTB"))}</button>
-      <button class="tl-btn" data-graph-zoom="in">+</button>
-      <button class="tl-btn" data-graph-zoom="out">-</button>
-      <button class="tl-btn" data-graph-zoom="fit">${esc(t(lang, "graphFit"))}</button>
+      <button class="tl-btn" data-graph-zoom="out" aria-label="${esc(t(lang, "graphZoomOut"))}">−</button>
+      <button class="tl-btn" data-graph-zoom="in" aria-label="${esc(t(lang, "graphZoomIn"))}">+</button>
+      <button class="tl-btn" data-graph-zoom="actual" title="${esc(t(lang, "graphActualSizeHint"))}">${esc(t(lang, "graphActualSize"))}</button>
+      <button class="tl-btn ${state.fitMode ? "active" : ""}" data-graph-zoom="fit" aria-pressed="${state.fitMode}">${esc(t(lang, "graphFit"))}</button>
+      <span class="tl-muted" data-graph-zoom-level>${+(camera.scale * 100).toPrecision(3)}%</span>
       <span class="tl-muted">${layout.positioned.length} nodes · ${layout.edges.length} edges</span>
     </div>
     <div class="tl-graph-wrap">
-      <svg id="tl-graph-svg" class="tl-graph-svg" viewBox="0 0 ${layout.width} ${layout.height}">
+      <svg id="tl-graph-svg" class="tl-graph-svg" data-start-x="${first.x}" data-start-y="${first.y}"
+        data-bounds-x="${bounds.left}" data-bounds-y="${bounds.top}"
+        data-bounds-width="${bounds.right - bounds.left}" data-bounds-height="${bounds.bottom - bounds.top}">
         <defs>
           <marker id="tl-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
             <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b" />
           </marker>
         </defs>
-        <g id="tl-graph-viewport" transform="translate(${state.panX}, ${state.panY}) scale(${state.zoom})">
+        <g id="tl-graph-viewport" transform="${cameraTransform(camera)}">
           ${edgesSvg}
           ${nodesSvg}
         </g>

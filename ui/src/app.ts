@@ -8,6 +8,7 @@ import { t } from "./i18n.ts";
 import { renderAnalyticsHtml } from "./render-analytics.ts";
 import { renderCompareHtml } from "./render-compare.ts";
 import { renderGraphHtml } from "./render-graph.ts";
+import { actualSize, cameraTransform, fitGraph, zoomGraph, type Camera } from "./graph-viewport.ts";
 import { renderInspectorHtml, renderLedgerHtml } from "./render-ledger.ts";
 import { renderSubagentsHtml } from "./render-subagents.ts";
 import type {
@@ -76,9 +77,14 @@ const stepDetailCache = new Map<string, StepDetailData>();
 let graphOrientation: "LR" | "TB" = "LR";
 let graphTurnFilter: number | "all" = "all";
 let graphCategoryFilter = "all";
-let graphZoom = 1;
-let graphPanX = 0;
-let graphPanY = 0;
+let graphView: Camera | null = null;
+let graphFitMode = false;
+let graphResize: ResizeObserver | null = null;
+
+function resetGraphView() {
+  graphView = null;
+  graphFitMode = false;
+}
 
 // Subagent drill-down breadcrumb
 const subagentStack: Array<{ conversationId: string; title: string }> = [];
@@ -89,41 +95,15 @@ let compareRightId = "";
 let compareResult: any = null;
 let compareLoading = false;
 
-let graphDragState: {
-  vpEl: SVGGElement;
-  startX: number;
-  startY: number;
-  basePanX: number;
-  basePanY: number;
-  moved: number;
-} | null = null;
-let lastGraphDragMoved = 0;
-
-window.addEventListener(
-  "pointermove",
-  (ev) => {
-    if (!graphDragState) return;
-    const dx = ev.clientX - graphDragState.startX;
-    const dy = ev.clientY - graphDragState.startY;
-    graphDragState.moved = Math.hypot(dx, dy);
-    lastGraphDragMoved = graphDragState.moved;
-    graphPanX = graphDragState.basePanX + dx;
-    graphPanY = graphDragState.basePanY + dy;
-    graphDragState.vpEl.setAttribute(
-      "transform",
-      `translate(${graphPanX}, ${graphPanY}) scale(${graphZoom})`
-    );
-  },
-  { passive: true }
-);
-
-window.addEventListener(
-  "pointerup",
-  () => {
-    graphDragState = null;
-  },
-  { passive: true }
-);
+function setTrajectory(next: TrajectoryData) {
+  if (trajectory?.meta.conversationId !== next.meta.conversationId) {
+    graphTurnFilter = "all";
+    resetGraphView();
+  }
+  trajectory = next;
+  selectedConversationId = next.meta.conversationId;
+  rebuildReplayOrder();
+}
 
 function normalizeTab(tab?: string): TabId {
   const valid: TabId[] = ["ledger", "graph", "subagents", "analytics", "compare", "sessions"];
@@ -232,18 +212,12 @@ async function loadTrajectory(conversationId?: string | null, silent = false) {
     });
     const sc = res?.structuredContent as any;
     if (sc?.trajectory) {
-      trajectory = sc.trajectory as TrajectoryData;
-      selectedConversationId = trajectory.meta.conversationId;
-      rebuildReplayOrder();
+      setTrajectory(sc.trajectory as TrajectoryData);
       if (!silent) {
         selectedStepIndex = null;
         stepDetail = null;
         forkStatusMsg = null;
         deepSearchResults = null;
-        graphTurnFilter = "all";
-        graphZoom = 1;
-        graphPanX = 0;
-        graphPanY = 0;
       }
     } else if (sc?.error && !silent) {
       statusBanner = { kind: "err", text: String(sc.error) };
@@ -579,9 +553,8 @@ function render() {
       turnFilter: graphTurnFilter,
       categoryFilter: graphCategoryFilter,
       selectedStepIndex,
-      zoom: graphZoom,
-      panX: graphPanX,
-      panY: graphPanY,
+      camera: graphView,
+      fitMode: graphFitMode,
     });
   } else if (activeTab === "subagents") {
     mainHtml = renderSubagentsHtml(trajectory, lang, subagentStack);
@@ -610,6 +583,8 @@ function render() {
     ? t(lang, "compatOk")
     : t(lang, "compatWarn");
 
+  graphResize?.disconnect();
+  graphResize = null;
   root.innerHTML = `
     <div class="tl-shell">
       <header class="tl-header">
@@ -693,6 +668,99 @@ function render() {
   `;
 
   bindEvents();
+}
+
+function bindGraphViewport() {
+  const svg = document.querySelector<SVGSVGElement>("#tl-graph-svg");
+  const content = document.querySelector<SVGGElement>("#tl-graph-viewport");
+  if (!svg || !content) return;
+
+  const start = { x: Number(svg.dataset.startX), y: Number(svg.dataset.startY) };
+  const bounds = {
+    x: Number(svg.dataset.boundsX), y: Number(svg.dataset.boundsY),
+    width: Number(svg.dataset.boundsWidth), height: Number(svg.dataset.boundsHeight),
+  };
+  const zoomLabel = document.querySelector("[data-graph-zoom-level]");
+  const fitButton = document.querySelector('[data-graph-zoom="fit"]');
+  const viewport = () => ({ width: svg.clientWidth, height: svg.clientHeight });
+  const current = () => graphView ?? actualSize(start);
+  const update = (view: Camera, fit = false) => {
+    graphView = view;
+    graphFitMode = fit;
+    content.setAttribute("transform", cameraTransform(view));
+    if (zoomLabel) zoomLabel.textContent = `${+(view.scale * 100).toPrecision(3)}%`;
+    fitButton?.classList.toggle("active", fit);
+    fitButton?.setAttribute("aria-pressed", String(fit));
+  };
+  const fit = () => {
+    const size = viewport();
+    if (size.width && size.height) update(fitGraph(bounds, size), true);
+  };
+  const point = (event: MouseEvent) => {
+    // Convert screen positions if the host happens to transform the embedded view.
+    const matrix = svg.getScreenCTM();
+    return matrix ? new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse())
+      : { x: event.clientX - svg.getBoundingClientRect().left, y: event.clientY - svg.getBoundingClientRect().top };
+  };
+  const zoomAt = (anchor: { x: number; y: number }, factor: number) => {
+    const size = viewport();
+    if (size.width && size.height) update(zoomGraph(current(), anchor, factor, fitGraph(bounds, size).scale));
+  };
+  if (graphFitMode) fit();
+  graphResize = new ResizeObserver(() => {
+    if (svg.isConnected && graphFitMode) fit();
+  });
+  graphResize.observe(svg);
+
+  document.querySelectorAll<HTMLElement>("[data-graph-zoom]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const action = el.dataset.graphZoom;
+      if (action === "fit") fit();
+      else if (action === "actual") update(actualSize(start));
+      else {
+        const { width, height } = viewport();
+        zoomAt({ x: width / 2, y: height / 2 }, action === "in" ? 1.25 : 1 / 1.25);
+      }
+    });
+  });
+
+  let drag: { id: number; start: { x: number; y: number }; view: Camera; moved: boolean } | null = null;
+  let suppressClick = false;
+  svg.addEventListener("pointerdown", (ev) => {
+    if (ev.button !== 0 || !ev.isPrimary) return;
+    suppressClick = false;
+    drag = { id: ev.pointerId, start: point(ev), view: current(), moved: false };
+    // Capture on the original target so a press/release on a node still clicks it.
+    (ev.target as Element).setPointerCapture(ev.pointerId);
+  });
+  svg.addEventListener("pointermove", (ev) => {
+    if (!drag || drag.id !== ev.pointerId) return;
+    const p = point(ev);
+    const dx = p.x - drag.start.x;
+    const dy = p.y - drag.start.y;
+    if (!drag.moved && Math.hypot(dx, dy) < 5) return;
+    drag.moved = true;
+    update({ ...drag.view, x: drag.view.x + dx, y: drag.view.y + dy });
+  });
+  const end = (ev: PointerEvent) => {
+    if (drag?.id !== ev.pointerId) return;
+    suppressClick = drag.moved || ev.type === "pointercancel";
+    drag = null;
+  };
+  svg.addEventListener("pointerup", end);
+  svg.addEventListener("pointercancel", end);
+  svg.addEventListener("lostpointercapture", end);
+  svg.addEventListener("click", (ev) => {
+    if (suppressClick) return;
+    const node = (ev.target as Element).closest<SVGGElement>(".tl-dag-node");
+    const step = Number(node?.dataset.step);
+    if (Number.isFinite(step)) void selectStep(step);
+  });
+  svg.addEventListener("wheel", (ev) => {
+    if (!ev.deltaY || drag) return;
+    ev.preventDefault();
+    zoomAt(point(ev), ev.deltaY < 0 ? 1.12 : 1 / 1.12);
+  }, { passive: false });
 }
 
 function bindEvents() {
@@ -929,77 +997,29 @@ function bindEvents() {
     })
   );
 
-  // Graph controls & pan/zoom
-  const gTurn = document.getElementById("tl-graph-turn") as HTMLSelectElement | null;
+  // Filter/layout changes intentionally start a fresh view. Ordinary live refreshes do not.
+  const gTurn = document.querySelector<HTMLSelectElement>("#tl-graph-turn");
   gTurn?.addEventListener("change", () => {
     graphTurnFilter = gTurn.value === "all" ? "all" : Number(gTurn.value);
+    resetGraphView();
     render();
   });
-
-  const gCat = document.getElementById("tl-graph-cat") as HTMLSelectElement | null;
+  const gCat = document.querySelector<HTMLSelectElement>("#tl-graph-cat");
   gCat?.addEventListener("change", () => {
     graphCategoryFilter = gCat.value || "all";
+    resetGraphView();
     render();
   });
-
   document.querySelectorAll<HTMLElement>("[data-graph-orient]").forEach((el) =>
     el.addEventListener("click", () => {
-      graphOrientation = el.dataset.graphOrient === "TB" ? "TB" : "LR";
-      graphZoom = 1;
-      graphPanX = 0;
-      graphPanY = 0;
+      const orientation = el.dataset.graphOrient === "TB" ? "TB" : "LR";
+      if (graphOrientation === orientation) return;
+      graphOrientation = orientation;
+      resetGraphView();
       render();
     })
   );
-
-  document.querySelectorAll<HTMLElement>("[data-graph-zoom]").forEach((el) =>
-    el.addEventListener("click", () => {
-      const act = el.dataset.graphZoom;
-      if (act === "in") graphZoom = Math.min(3, graphZoom * 1.25);
-      else if (act === "out") graphZoom = Math.max(0.35, graphZoom / 1.25);
-      else {
-        graphZoom = 1;
-        graphPanX = 0;
-        graphPanY = 0;
-      }
-      render();
-    })
-  );
-
-  const svgEl = document.getElementById("tl-graph-svg") as SVGSVGElement | null;
-  const vpEl = document.getElementById("tl-graph-viewport") as SVGGElement | null;
-  if (svgEl && vpEl) {
-    svgEl.addEventListener("pointerdown", (ev) => {
-      lastGraphDragMoved = 0;
-      graphDragState = {
-        vpEl,
-        startX: ev.clientX,
-        startY: ev.clientY,
-        basePanX: graphPanX,
-        basePanY: graphPanY,
-        moved: 0,
-      };
-    });
-
-    svgEl.addEventListener(
-      "wheel",
-      (ev) => {
-        ev.preventDefault();
-        const factor = ev.deltaY < 0 ? 1.12 : 0.89;
-        graphZoom = Math.max(0.35, Math.min(3, graphZoom * factor));
-        vpEl.setAttribute("transform", `translate(${graphPanX}, ${graphPanY}) scale(${graphZoom})`);
-      },
-      { passive: false }
-    );
-
-    svgEl.querySelectorAll<SVGGElement>(".tl-dag-node").forEach((nodeEl) => {
-      nodeEl.addEventListener("click", () => {
-        if (lastGraphDragMoved > 6) return;
-        const idx = Number(nodeEl.dataset.step);
-        if (Number.isFinite(idx)) void selectStep(idx);
-      });
-    });
-  }
+  bindGraphViewport();
 
   // Subagents drill-down
   document.querySelectorAll<HTMLElement>("[data-drill-subagent]").forEach((el) =>
@@ -1068,9 +1088,7 @@ app.ontoolresult = (result: any) => {
       if (!compareRightId && sessions.length >= 2) compareRightId = sessions[1].conversationId;
     }
     if (sc.trajectory) {
-      trajectory = sc.trajectory as TrajectoryData;
-      selectedConversationId = trajectory.meta.conversationId;
-      rebuildReplayOrder();
+      setTrajectory(sc.trajectory as TrajectoryData);
     } else if (sc.deferredLoad && sc.selectedConversationId) {
       selectedConversationId = sc.selectedConversationId;
       statusBanner = { kind: "info", text: t(lang, "deferredLoading") };
