@@ -1,5 +1,7 @@
 :root {
   color-scheme: light dark;
+  --tl-picker-bg: Canvas;
+  --tl-picker-fg: CanvasText;
   --tl-bg: var(--color-background-primary, #ffffff);
   --tl-bg2: var(--color-background-secondary, #f6f8fa);
   --tl-bg3: var(--color-background-tertiary, #eaeef2);
@@ -107,6 +109,36 @@ html, body {
   padding: 4px 8px;
   font-size: 12px;
   text-overflow: ellipsis;
+}
+
+/* Popup colors follow the browser's active color scheme, not translucent host theme tokens. */
+.tl-shell select option {
+  background-color: var(--tl-picker-bg);
+  color: var(--tl-picker-fg);
+}
+
+@supports (appearance: base-select) and selector(::picker(select)) {
+  .tl-shell select, .tl-shell select::picker(select) {
+    appearance: base-select;
+  }
+
+  .tl-shell select::picker(select) {
+    max-block-size: min(65vh, 360px);
+    overflow: auto;
+    background-color: var(--tl-picker-bg);
+    color: var(--tl-picker-fg);
+    border: 1px solid var(--tl-border);
+    border-radius: 6px;
+  }
+
+  .tl-shell select option {
+    padding: 4px 8px;
+  }
+
+  .tl-shell select option:is(:hover, :focus-visible) {
+    background-color: Highlight;
+    color: HighlightText;
+  }
 }
 
 .tl-actions {

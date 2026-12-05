@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build:ui": "node ui/build.mjs",
-    "test": "node tests/parser.test.mjs && node tests/mcp-smoke.test.mjs",
+    "test": "node tests/parser.test.mjs && node tests/mcp-smoke.test.mjs && node --test tests/graph-viewport.test.mjs",
     "install:global": "node scripts/install-global.mjs",
     "pack:release": "node scripts/pack-release.mjs",
     "doctor": "node scripts/adapt-update.mjs --check",
